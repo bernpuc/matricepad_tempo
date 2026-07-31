@@ -6,6 +6,7 @@ This app feeds your Matrice Pad Tempo's screen — now-playing song/artist, volu
 
 - **Starts automatically** right after you install it, and again every time you log in.
 - **No window, no taskbar icon, no system tray icon.** It runs silently in the background — this is expected, not a bug.
+- **During a Discord, Zoom, Teams, Skype, or Slack call**, the Panel shows "Voice Call" instead of song/artist info, so it doesn't keep displaying whatever was playing before the call started.
 
 ## Stopping it right now
 

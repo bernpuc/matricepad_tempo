@@ -12,7 +12,7 @@ Firmware for Matrice Pro -Tempo 1.0- boards, plus a Windows host app that feeds 
 This project combines:
 
 *   **Arduino Firmware:** Drives a 128×32 OLED (now-playing text or a 16-bar frequency graph), reads a rotary encoder and 2×2 keypad, and sends HID volume/media-key events straight to Windows. Also responds to a `VERSION?` handshake so the Windows host can detect a firmware/companion version mismatch.
-*   **Windows Host — `MatricePadApp/` (.NET 10, active):** Polls Windows audio state and now-playing media info, captures WASAPI loopback audio for the bar graph, and streams it all to the board. Installed via an NSIS installer that registers a Task Scheduler "at logon" task — see `MatricePadApp/build-installer.ps1`.
+*   **Windows Host — `MatricePadApp/` (.NET 10, active):** Polls Windows audio state and now-playing media info, captures WASAPI loopback audio for the bar graph, and streams it all to the board — showing a "Voice Call" label instead of stale song/artist info during a Discord/Zoom/Teams/Skype/Slack call. Installed via an NSIS installer that registers a Task Scheduler "at logon" task — see `MatricePadApp/build-installer.ps1`.
 *   **`MatricePad.SerialCore/`:** Shared library holding board discovery (VID:PID), the DTR/RTS-aware serial connection pattern, and the version handshake — used by both `MatricePadApp/` and the Firmware Updater below, so this logic exists in exactly one place.
 *   **`MatricePadApp.FirmwareUpdater/`:** A separate tool (Start Menu shortcut after install: "Matrice Pad Tempo Firmware Updater") that checks the connected board's firmware version and can flash the bundled firmware if it's out of date, with explicit confirmation at every step.
 
