@@ -286,12 +286,12 @@ public class MediaInfoProvider : IMediaInfoProvider, IDisposable
 
                 if (_voiceCallProcessNames.Contains(processName))
                 {
-                    // These apps keep their render session active for the whole call but,
-                    // unlike media players, usually run with no visible window (tray-only)
-                    // and carry no song/artist info in their title even when visible — so
-                    // skip the window-title lookup and show a fixed, call-relevant label
-                    // instead of falling through to "No media playing" (which would keep
-                    // displaying whatever track was last actually playing).
+                    // These apps keep their render session active for the whole call, but
+                    // (unlike media players) their window title never carries song/artist
+                    // info -- Discord in particular is usually tray-only with no visible
+                    // window at all. Skip the window-title lookup entirely and show a
+                    // fixed, call-relevant label instead of falling through to "No media
+                    // playing" (which would keep displaying whatever track last played).
                     return $"{processName} - Voice Call";
                 }
 

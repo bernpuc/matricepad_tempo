@@ -98,6 +98,10 @@ MatricePadApp/
     "NoisyWindowTitles": [
       "libvlcsharp.wpf", "libvlcsharp", "vlcsharp"
     ],
+    "VoiceCallProcessNames": [
+      "Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment",
+      "Zoom", "Teams", "ms-teams", "lync", "Skype", "slack"
+    ],
     "AudioCapture": {
       "SampleRate": 44100,
       "ChunkSize": 1024,
@@ -114,7 +118,11 @@ MatricePadApp/
 
 `ComPort: null` enables auto-detection. All intervals are in milliseconds. `MainLoopIntervalMs` dropped from 200ms to 50ms (~20fps) to keep the bar graph smooth; `VolumeAudioPollIntervalMs` was split out and shortened to `SystemVolumePollIntervalMs` (150ms) now that the volume overlay needs to reflect a just-made adjustment within its 1-second display window -- app-volume polling is gone entirely along with app-volume mode.
 
+`VoiceCallProcessNames` lists process names (matched case-insensitively against the active WASAPI render session, same as `BrowserProcessNames`) whose window title is skipped in favor of a fixed `"<ProcessName> - Voice Call"` label -- these apps' windows either don't exist (Discord runs tray-only during a call) or never carry song/artist info regardless, so falling through to the normal window-title parse would just show "No media playing" or a meaningless title (§8, `MediaInfoProvider.ComputeAudioPlayingWindowTitle`). Purely additive config -- adding another call app here needs no code change.
+
 `appsettings.json` is installer-managed and overwritten on every install/upgrade (`docs/spec-installer.md` §4/§8), so it must never be hand-edited on an installed machine -- edits get silently discarded on the next update. A machine-local override (e.g. a manually set `ComPort`) goes in `appsettings.local.json` instead: an optional file, not shipped by the installer and not present by default, loaded via `builder.Configuration.AddJsonFile("appsettings.local.json", optional: true)` in `Program.cs` immediately after the default `appsettings.json`/`appsettings.{Environment}.json` layers, so only the keys it actually contains override the shipped defaults.
+
+Carrying a pre-existing `ComPort` override forward across an upgrade needs `MatricePadApp.exe` itself to run once with a `--migrate-appsettings` argument, invoked synchronously by the elevated installer (`docs/spec-installer.md` §4) rather than on a normal launch: the app otherwise always runs unelevated (§1) and can't write into its own install directory. `Program.cs` checks for this argument before building the host at all -- if present, it runs the migration and returns immediately, never starting `Worker`.
 
 ---
 
@@ -245,6 +253,7 @@ Returns `null` when no source yields a title (display cleared).
 1. Enumerate active audio sessions via `NAudio` `AudioSessionManager`
 2. For each active session with an associated process:
    - If process name is in `BrowserProcessNames`: return `""` immediately
+   - If process name is in `VoiceCallProcessNames` (§4): return `"<ProcessName> - Voice Call"` immediately, skipping window-title lookup entirely -- these apps' windows carry no usable song/artist info even when visible, so falling through to a real lookup (or to step 3's "No media playing") would just show a meaningless or stale title
    - Otherwise enumerate visible windows for that process PID (P/Invoke `EnumWindows`)
    - Collect window titles, excluding entries in `NoisyWindowTitles` (case-insensitive)
    - Return the longest collected title

@@ -46,7 +46,7 @@ Windows 10 version 1903 or later is still implicitly required (WinRT `GlobalSyst
 |---|---|
 | `MatricePadApp.exe` | `C:\Program Files\MatricePad\` |
 | `appsettings.json` | `C:\Program Files\MatricePad\` |
-| `appsettings.local.json` (optional, not shipped — see below) | `C:\Program Files\MatricePad\` |
+| `appsettings.local.json` (optional, not shipped, not overwritten — see below) | `C:\Program Files\MatricePad\` |
 | All runtime `.dll` dependencies (self-contained publish output) | `C:\Program Files\MatricePad\` |
 | `app.ico` | Embedded in `MatricePadApp.exe` and in the installer/uninstaller exe (not a separate installed file) |
 | `README.md` | `C:\Program Files\MatricePad\` — end-user doc, see §4.1 |
@@ -56,7 +56,14 @@ Windows 10 version 1903 or later is still implicitly required (WinRT `GlobalSyst
 
 No desktop shortcut. `MatricePadApp.exe` itself still has no Start Menu entry of its own — it runs silently in the background, started by its scheduled task (§6) at logon. The one Start Menu entry that does exist launches the Firmware Updater, a separate manually-invoked tool (`docs/spec-firmwareUpdater.md`), not the companion service.
 
-`appsettings.json` is fully installer-managed: it's overwritten on every install/upgrade, same as any other file, so new default keys added to it always reach existing installs. User-local overrides (e.g. a manually set `ComPort`) instead go in `appsettings.local.json`, an optional file the installer never writes except once — on the first upgrade of a pre-2.2 install, it seeds `appsettings.local.json` from whatever `appsettings.json` had at the time, so any manual edit already in place keeps taking effect (see `MatricePadApp/Program.cs`, which layers it on top of `appsettings.json` if present). `appsettings.Development.json` is deliberately excluded from the published/installed output — it's a dev-only override (bumps file logging to Debug level) with no place in a production install.
+`appsettings.json` is fully installer-managed: it's overwritten on every install/upgrade, same as any other file, so new default keys added to it always reach existing installs. User-local overrides (e.g. a manually set `ComPort`) instead go in `appsettings.local.json`, layered on top of `appsettings.json` by `MatricePadApp/Program.cs` and never written to directly by the installer.
+
+Getting a pre-upgrade customization into that override layer is a three-step handoff, not a plain file copy — an early version of this mechanism did a straight `appsettings.json` → `appsettings.local.json` copy on upgrade, but that's wrong: .NET's config system merges JSON arrays across providers by index rather than replacing them, so a stale full-file copy would silently keep pinning old array elements (e.g. `VoiceCallProcessNames`) forever, even after a later update changes `appsettings.json`'s shipped defaults. Instead:
+1. Before overwriting `appsettings.json` (§8), the install section backs it up to `appsettings.upgrade-backup.json`.
+2. Immediately after deploying the new files, the installer runs `MatricePadApp.exe --migrate-appsettings` synchronously via `nsExec::ExecToLog`, still under its own elevated token. This flag makes the exe run just the migration logic and exit immediately, without starting the actual service — it reads the backup, and if `appsettings.local.json` doesn't already exist, writes a fresh one containing only `MatricePad:ComPort` (the one field actually meant to be user-overridable), then deletes the backup either way. This has to happen from the elevated installer, not the app's normal startup path: `MatricePadApp.exe` otherwise always runs unelevated (§7) and standard Program Files ACLs deny Users write access to `$INSTDIR`, so the app itself could never perform this write (an earlier version tried to do the migration inline on every normal launch and crashed on startup for exactly this reason).
+3. On its next normal launch, the app picks up the new `appsettings.local.json` the same way it would any hand-created one.
+
+`appsettings.Development.json` is deliberately excluded from the published/installed output — it's a dev-only override (bumps file logging to Debug level) with no place in a production install.
 
 ### 4.1 End-User README
 
@@ -129,7 +136,7 @@ Uninstall sequence:
 6. `RMDir /r /REBOOTOK` on the install directory (this also removes the `FirmwareUpdater\` subfolder, §4). The `/REBOOTOK` flag matters in practice: if something still has a handle open on the folder — most commonly File Explorer, which holds a directory handle just from having it open for browsing, not from any file actually being in use — a plain recursive delete can silently fail to remove the directory. `/REBOOTOK` schedules the leftover removal for the next reboot instead of abandoning it. (Observed once during manual testing: File Explorer open on the install folder blocked cleanup until this flag was added.)
 7. Remove the Add/Remove Programs registry entries
 
-`appsettings.json` and `appsettings.local.json` are both removed with the rest of the install directory on uninstall. Log files under `%APPDATA%\MatricePad\logs\` (per-user, outside the install directory) are deliberately left in place; nothing else needs cleanup.
+`appsettings.json`, `appsettings.local.json`, and any leftover `appsettings.upgrade-backup.json` (§4) are all removed with the rest of the install directory on uninstall. Log files under `%APPDATA%\MatricePad\logs\` (per-user, outside the install directory) are deliberately left in place; nothing else needs cleanup.
 
 No reboot is required for install or uninstall (the `/REBOOTOK` fallback in step 4 is a safety net for an edge case, not the normal path).
 

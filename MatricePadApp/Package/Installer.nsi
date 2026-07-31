@@ -76,21 +76,31 @@ Section "Install"
 
   ; appsettings.json is fully installer-managed and overwritten on every
   ; install/upgrade below, so new default keys always reach existing installs
-  ; (see MatricePadApp/Program.cs). One-time migration for upgrades from
-  ; before this change: if an appsettings.local.json override layer doesn't
-  ; exist yet, seed it from whatever appsettings.json currently has, so any
-  ; manual edit already in place (e.g. a set ComPort) keeps taking effect --
-  ; only the keys actually present in that old file override the fresh
-  ; defaults; anything new falls through to appsettings.json normally.
-  IfFileExists "$INSTDIR\appsettings.local.json" local_migrate_done local_migrate_check
-  local_migrate_check:
-    IfFileExists "$INSTDIR\appsettings.json" local_migrate_copy local_migrate_done
-    local_migrate_copy:
-      CopyFiles /SILENT "$INSTDIR\appsettings.json" "$INSTDIR\appsettings.local.json"
-  local_migrate_done:
+  ; (see MatricePadApp/Program.cs). Back up whatever the pre-upgrade file had
+  ; before overwriting it -- MatricePadApp reads this backup on next launch
+  ; to pull forward just the one field actually meant to be user-overridable
+  ; (ComPort) into appsettings.local.json, an override layer this installer
+  ; never writes to directly. (A straight file copy into appsettings.local.json
+  ; would be wrong here: .NET's config system merges JSON arrays across
+  ; providers by index rather than replacing them, so a stale full-file copy
+  ; would silently keep pinning old array entries, e.g. VoiceCallProcessNames,
+  ; even after future updates change appsettings.json's shipped defaults.)
+  IfFileExists "$INSTDIR\appsettings.json" backup_copy backup_done
+  backup_copy:
+    CopyFiles /SILENT "$INSTDIR\appsettings.json" "$INSTDIR\appsettings.upgrade-backup.json"
+  backup_done:
 
   ; appsettings.Development.json is a dev-only artifact, not shipped.
   File /r /x "appsettings.Development.json" "${PUBLISH_DIR}\*.*"
+
+  ; Run the appsettings.upgrade-backup.json -> appsettings.local.json ComPort
+  ; migration now, synchronously, while still elevated (this installer's own
+  ; token) -- MatricePadApp itself always runs unelevated afterward and can't
+  ; write into $INSTDIR (standard Program Files ACLs deny Users write access),
+  ; so this is the only point where it can actually succeed. See
+  ; MatricePadApp/Program.cs for the migration logic itself.
+  nsExec::ExecToLog '"$INSTDIR\${EXE_NAME}" --migrate-appsettings'
+  Pop $0
 
   ; End-user README (not part of dotnet publish output -- lives at the
   ; MatricePadApp project root) so anyone who stumbles on the running process

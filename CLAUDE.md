@@ -64,7 +64,7 @@ dotnet run                     # run directly, no install
 # Scheduler task (at logon, current user), and launches immediately
 ```
 
-COM port is auto-detected by USB VID:PID via WMI; override via `MatricePad:ComPort`. On an installed machine, put the override in `appsettings.local.json` (create it next to `appsettings.json` in the install dir) rather than editing `appsettings.json` directly — the installer overwrites `appsettings.json` on every upgrade so new default keys always reach existing installs, but never touches `appsettings.local.json` except to seed it once during the upgrade past this change. Logs go to `%APPDATA%\MatricePad\logs\`.
+COM port is auto-detected by USB VID:PID via WMI; override via `MatricePad:ComPort`. On an installed machine, put the override in `appsettings.local.json` (create it next to `appsettings.json` in the install dir) rather than editing `appsettings.json` directly — the installer overwrites `appsettings.json` on every upgrade so new default keys always reach existing installs, but never touches `appsettings.local.json` (an already-set `ComPort` upgrades forward automatically, via `MatricePadApp.exe --migrate-appsettings`, run once by the elevated installer -- see `docs/spec-installer.md` §4). Logs go to `%APPDATA%\MatricePad\logs\`.
 
 ## Running the Firmware Updater (`MatricePadApp.FirmwareUpdater/`)
 
