@@ -1,7 +1,7 @@
 # Software Specification: Windows Installer
 ## Matrice Pad Tempo
 
-**Version:** 2.1
+**Version:** 2.2
 
 ---
 
@@ -46,6 +46,7 @@ Windows 10 version 1903 or later is still implicitly required (WinRT `GlobalSyst
 |---|---|
 | `MatricePadApp.exe` | `C:\Program Files\MatricePad\` |
 | `appsettings.json` | `C:\Program Files\MatricePad\` |
+| `appsettings.local.json` (optional, not shipped — see below) | `C:\Program Files\MatricePad\` |
 | All runtime `.dll` dependencies (self-contained publish output) | `C:\Program Files\MatricePad\` |
 | `app.ico` | Embedded in `MatricePadApp.exe` and in the installer/uninstaller exe (not a separate installed file) |
 | `README.md` | `C:\Program Files\MatricePad\` — end-user doc, see §4.1 |
@@ -55,7 +56,7 @@ Windows 10 version 1903 or later is still implicitly required (WinRT `GlobalSyst
 
 No desktop shortcut. `MatricePadApp.exe` itself still has no Start Menu entry of its own — it runs silently in the background, started by its scheduled task (§6) at logon. The one Start Menu entry that does exist launches the Firmware Updater, a separate manually-invoked tool (`docs/spec-firmwareUpdater.md`), not the companion service.
 
-`appsettings.json` is treated as user-configurable: the install section only copies it if it doesn't already exist at the destination, preserving any manual edits (e.g. a manually set `ComPort`) across upgrades. `appsettings.Development.json` is deliberately excluded from the published/installed output — it's a dev-only override (bumps file logging to Debug level) with no place in a production install.
+`appsettings.json` is fully installer-managed: it's overwritten on every install/upgrade, same as any other file, so new default keys added to it always reach existing installs. User-local overrides (e.g. a manually set `ComPort`) instead go in `appsettings.local.json`, an optional file the installer never writes except once — on the first upgrade of a pre-2.2 install, it seeds `appsettings.local.json` from whatever `appsettings.json` had at the time, so any manual edit already in place keeps taking effect (see `MatricePadApp/Program.cs`, which layers it on top of `appsettings.json` if present). `appsettings.Development.json` is deliberately excluded from the published/installed output — it's a dev-only override (bumps file logging to Debug level) with no place in a production install.
 
 ### 4.1 End-User README
 
@@ -109,7 +110,7 @@ The installer requires elevation (`RequestExecutionLevel admin` in `Installer.ns
 
 ## 8. Upgrade Behavior
 
-NSIS has no direct equivalent to WiX's `MajorUpgrade`/`UpgradeCode` mechanism. Instead, the install section (§6) is written to be idempotent: it unconditionally stops any running instance and deletes any existing scheduled task before proceeding, so simply re-running the installer over an existing install — at any version — behaves as an upgrade: files are overwritten (except `appsettings.json`, §4), the task is re-registered, and the app relaunches.
+NSIS has no direct equivalent to WiX's `MajorUpgrade`/`UpgradeCode` mechanism. Instead, the install section (§6) is written to be idempotent: it unconditionally stops any running instance and deletes any existing scheduled task before proceeding, so simply re-running the installer over an existing install — at any version — behaves as an upgrade: every file is overwritten, including `appsettings.json` (§4; `appsettings.local.json` is the untouched override layer), the task is re-registered, and the app relaunches.
 
 There is no downgrade blocking — running an older installer over a newer install is not prevented. Accepted trade-off; not enforced by the other NSIS installers in this developer's other projects either.
 
@@ -128,7 +129,7 @@ Uninstall sequence:
 6. `RMDir /r /REBOOTOK` on the install directory (this also removes the `FirmwareUpdater\` subfolder, §4). The `/REBOOTOK` flag matters in practice: if something still has a handle open on the folder — most commonly File Explorer, which holds a directory handle just from having it open for browsing, not from any file actually being in use — a plain recursive delete can silently fail to remove the directory. `/REBOOTOK` schedules the leftover removal for the next reboot instead of abandoning it. (Observed once during manual testing: File Explorer open on the install folder blocked cleanup until this flag was added.)
 7. Remove the Add/Remove Programs registry entries
 
-`appsettings.json` is removed with the rest of the install directory on uninstall. Log files under `%APPDATA%\MatricePad\logs\` (per-user, outside the install directory) are deliberately left in place; nothing else needs cleanup.
+`appsettings.json` and `appsettings.local.json` are both removed with the rest of the install directory on uninstall. Log files under `%APPDATA%\MatricePad\logs\` (per-user, outside the install directory) are deliberately left in place; nothing else needs cleanup.
 
 No reboot is required for install or uninstall (the `/REBOOTOK` fallback in step 4 is a safety net for an edge case, not the normal path).
 

@@ -18,6 +18,7 @@ public class MediaInfoProvider : IMediaInfoProvider, IDisposable
     private readonly ILogger<MediaInfoProvider> _logger;
     private readonly HashSet<string> _browserProcessNames;
     private readonly HashSet<string> _noisyWindowTitles;
+    private readonly HashSet<string> _voiceCallProcessNames;
 
     private readonly Lock _winRtLock = new();
     private MediaInfo? _winRtInfo;
@@ -36,6 +37,7 @@ public class MediaInfoProvider : IMediaInfoProvider, IDisposable
         _logger = logger;
         _browserProcessNames = new HashSet<string>(_options.BrowserProcessNames, StringComparer.OrdinalIgnoreCase);
         _noisyWindowTitles = new HashSet<string>(_options.NoisyWindowTitles, StringComparer.OrdinalIgnoreCase);
+        _voiceCallProcessNames = new HashSet<string>(_options.VoiceCallProcessNames, StringComparer.OrdinalIgnoreCase);
     }
 
     public void Start()
@@ -280,6 +282,17 @@ public class MediaInfoProvider : IMediaInfoProvider, IDisposable
                 if (_browserProcessNames.Contains(processName))
                 {
                     return "";
+                }
+
+                if (_voiceCallProcessNames.Contains(processName))
+                {
+                    // These apps keep their render session active for the whole call but,
+                    // unlike media players, usually run with no visible window (tray-only)
+                    // and carry no song/artist info in their title even when visible — so
+                    // skip the window-title lookup and show a fixed, call-relevant label
+                    // instead of falling through to "No media playing" (which would keep
+                    // displaying whatever track was last actually playing).
+                    return $"{processName} - Voice Call";
                 }
 
                 var title = FindLongestVisibleWindowTitle(pid);

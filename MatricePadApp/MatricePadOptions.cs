@@ -17,6 +17,7 @@ public class MatricePadOptions
     public string[] ArduinoVidPidList { get; set; } = [];
     public string[] BrowserProcessNames { get; set; } = [];
     public string[] NoisyWindowTitles { get; set; } = [];
+    public string[] VoiceCallProcessNames { get; set; } = [];
     public AudioCaptureOptions AudioCapture { get; set; } = new();
 }
 

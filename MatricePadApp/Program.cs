@@ -5,6 +5,13 @@ using MatricePadApp.Services.Interfaces;
 
 var builder = Host.CreateApplicationBuilder(args);
 
+// appsettings.json ships with the installer and is overwritten on every
+// upgrade (see Installer.nsi) so new default keys always reach existing
+// installs. Anything a user needs to override locally (e.g. a manually set
+// ComPort) goes in this optional, installer-untouched file instead, layered
+// on top so only the keys actually present in it take effect.
+builder.Configuration.AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: false);
+
 builder.Services.Configure<MatricePadOptions>(builder.Configuration.GetSection(MatricePadOptions.SectionName));
 
 builder.Services.AddSingleton<IAudioStateProvider, AudioStateProvider>();

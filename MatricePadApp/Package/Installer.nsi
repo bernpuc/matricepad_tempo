@@ -74,21 +74,28 @@ Section "Install"
 
   SetOutPath "$INSTDIR"
 
-  ; appsettings.json is user-configurable (e.g. a manually set ComPort) --
-  ; don't overwrite an existing one on upgrade.
-  IfFileExists "$INSTDIR\appsettings.json" appsettings_exists appsettings_copy
-  appsettings_copy:
-    File "${PUBLISH_DIR}\appsettings.json"
-  appsettings_exists:
+  ; appsettings.json is fully installer-managed and overwritten on every
+  ; install/upgrade below, so new default keys always reach existing installs
+  ; (see MatricePadApp/Program.cs). One-time migration for upgrades from
+  ; before this change: if an appsettings.local.json override layer doesn't
+  ; exist yet, seed it from whatever appsettings.json currently has, so any
+  ; manual edit already in place (e.g. a set ComPort) keeps taking effect --
+  ; only the keys actually present in that old file override the fresh
+  ; defaults; anything new falls through to appsettings.json normally.
+  IfFileExists "$INSTDIR\appsettings.local.json" local_migrate_done local_migrate_check
+  local_migrate_check:
+    IfFileExists "$INSTDIR\appsettings.json" local_migrate_copy local_migrate_done
+    local_migrate_copy:
+      CopyFiles /SILENT "$INSTDIR\appsettings.json" "$INSTDIR\appsettings.local.json"
+  local_migrate_done:
 
-  ; Everything else in the publish output. appsettings.json is handled above;
   ; appsettings.Development.json is a dev-only artifact, not shipped.
-  File /r /x "appsettings.json" /x "appsettings.Development.json" "${PUBLISH_DIR}\*.*"
+  File /r /x "appsettings.Development.json" "${PUBLISH_DIR}\*.*"
 
   ; End-user README (not part of dotnet publish output -- lives at the
   ; MatricePadApp project root) so anyone who stumbles on the running process
   ; or the install folder can find out what it is and how to stop it. Always
-  ; overwritten, unlike appsettings.json -- it's not user-editable state.
+  ; overwritten -- it's not user-editable state.
   File "..\README.md"
 
   ; Firmware Updater: a separate self-contained publish output, kept in its

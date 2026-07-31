@@ -26,7 +26,7 @@ The Windows App -- branded **Matrice Pad Tempo Companion** in its installer and 
 | Window enumeration | P/Invoke: `user32.dll` `EnumWindows`, `GetWindowText`, `IsWindowVisible`; `kernel32.dll` `GetWindowThreadProcessId` |
 | Serial port | `System.IO.Ports.SerialPort` |
 | COM port detection | `System.IO.Ports.SerialPort.GetPortNames()` + WMI `Win32_PnPEntity` for VID/PID matching |
-| Configuration | `appsettings.json` (+ `appsettings.Development.json` override, not shipped by the installer) + `IOptions<T>` |
+| Configuration | `appsettings.json` (installer-managed, overwritten every upgrade) + `appsettings.local.json` (optional machine-local override layer, never shipped/overwritten -- §4) + `appsettings.Development.json` (dev-only, not shipped by the installer) + `IOptions<T>` |
 | Logging | `Microsoft.Extensions.Logging` with a custom `FileLoggerProvider` (`[ProviderAlias("File")]`) → rolling-by-date file sink under `%APPDATA%\MatricePad\logs\`. No Windows Event Log sink -- that's a service-oriented target and this runs per-user, not as a service. **Gotcha:** the generic host's filtering pipeline gates *every* provider on `Logging:LogLevel:Default` before any provider-specific rule is consulted -- a level baked into the provider itself is silently overridden. Level must be set via `Logging:File:LogLevel:Default` in config (using the alias), not a constructor argument |
 | App/installer icon | `ApplicationIcon` = `Assets\app.ico`, the same icon file the installer uses (see `docs/spec-installer.md` §4) -- one shared asset so the exe is recognizable in File Explorer/Task Manager |
 | DI container | `Microsoft.Extensions.DependencyInjection` (built-in) |
@@ -113,6 +113,8 @@ MatricePadApp/
 ```
 
 `ComPort: null` enables auto-detection. All intervals are in milliseconds. `MainLoopIntervalMs` dropped from 200ms to 50ms (~20fps) to keep the bar graph smooth; `VolumeAudioPollIntervalMs` was split out and shortened to `SystemVolumePollIntervalMs` (150ms) now that the volume overlay needs to reflect a just-made adjustment within its 1-second display window -- app-volume polling is gone entirely along with app-volume mode.
+
+`appsettings.json` is installer-managed and overwritten on every install/upgrade (`docs/spec-installer.md` §4/§8), so it must never be hand-edited on an installed machine -- edits get silently discarded on the next update. A machine-local override (e.g. a manually set `ComPort`) goes in `appsettings.local.json` instead: an optional file, not shipped by the installer and not present by default, loaded via `builder.Configuration.AddJsonFile("appsettings.local.json", optional: true)` in `Program.cs` immediately after the default `appsettings.json`/`appsettings.{Environment}.json` layers, so only the keys it actually contains override the shipped defaults.
 
 ---
 
