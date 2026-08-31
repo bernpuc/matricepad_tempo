@@ -49,7 +49,7 @@
 // when the wire format itself (field count/order) changes; FIRMWARE_VERSION
 // is diagnostic only.
 #define PROTOCOL_VERSION 1
-#define FIRMWARE_VERSION "1.1.0"
+#define FIRMWARE_VERSION "1.1.1"
 
 // ── Bar layout (BARS view) ────────────────────────────────────────────────────
 // 16 bars * 8px slot (6px bar + 2px gap) = 128px, exactly fills the screen width.

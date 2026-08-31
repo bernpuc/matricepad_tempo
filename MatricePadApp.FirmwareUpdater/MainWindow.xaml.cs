@@ -27,8 +27,8 @@ public partial class MainWindow : Window
     // build to choose between. For now these mirror matrice_pad_tempo.ino's
     // current PROTOCOL_VERSION/FIRMWARE_VERSION and the bundled .hex's name.
     private const int ExpectedProtocolVersion = 1;
-    private const string ExpectedFirmwareVersion = "1.1.0";
-    private const string BundledHexFileName = "matrice_pad_tempo-1.1.0.hex";
+    private const string ExpectedFirmwareVersion = "1.1.1";
+    private const string BundledHexFileName = "matrice_pad_tempo-1.1.1.hex";
 
     private const string CompanionProcessName = "MatricePadApp.exe";
     private const string CompanionTaskName = "MatricePadApp";
