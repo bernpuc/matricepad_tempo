@@ -22,9 +22,29 @@ void drawCircleIcon(Adafruit_SSD1306 &display, bool isMute) {
     }
 }
 
-void applyMuteContrast(Adafruit_SSD1306 &display, bool isMuted) {
+void applyIconDimming(Adafruit_SSD1306 &display, bool dim) {
     display.ssd1306_command(SSD1306_SETCONTRAST);
-    display.ssd1306_command(isMuted ? 10 : 255);
+    display.ssd1306_command(dim ? 10 : 255);
+}
+
+// Pulse a brief inversion every INVERT_CYCLE_MS, held for INVERT_PULSE_MS.
+static const unsigned long INVERT_CYCLE_MS = 10UL * 60UL * 1000UL;  // 10 minutes
+static const unsigned long INVERT_PULSE_MS = 1500UL;                // 1.5 seconds
+
+void checkPeriodicInversion(Adafruit_SSD1306 &display) {
+    static unsigned long lastToggle = 0;
+    static bool inverted = false;
+    unsigned long now = millis();
+
+    if (!inverted && now - lastToggle >= INVERT_CYCLE_MS) {
+        display.invertDisplay(true);
+        inverted = true;
+        lastToggle = now;
+    } else if (inverted && now - lastToggle >= INVERT_PULSE_MS) {
+        display.invertDisplay(false);
+        inverted = false;
+        lastToggle = now;
+    }
 }
 
 void showOverlayBanner(Adafruit_SSD1306 &display, int textSize, int x, int y, const char *text) {

@@ -148,8 +148,8 @@ unsigned long lastDebounceTime = 0;
 const int debounceDelay = 50;
 
 // ── Drawing ───────────────────────────────────────────────────────────────────
-void applyMuteContrast() {
-    applyMuteContrast(display, isMuted);
+void applyIconDimming() {
+    applyIconDimming(display, isMuted || isPaused);
 }
 
 void drawMediaDisplay() {
@@ -338,12 +338,12 @@ void handleSerialInput() {
 
             if (pDuration != nullptr) {
                 volume    = atoi(pVolume);
-                bool newMuted = atoi(pMuted) != 0;
-                isPaused  = atoi(pPaused) != 0;
-                if (newMuted != isMuted) {
-                    isMuted = newMuted;
-                    applyMuteContrast();
-                }
+                bool newMuted  = atoi(pMuted) != 0;
+                bool newPaused = atoi(pPaused) != 0;
+                bool dimChanged = (newMuted || newPaused) != (isMuted || isPaused);
+                isMuted  = newMuted;
+                isPaused = newPaused;
+                if (dimChanged) applyIconDimming();
 
                 trimInPlace(pTitle);
 
@@ -482,7 +482,7 @@ void handleKeypad() {
                 switch (k.kchar) {
                     case 'M':
                         isMuted = !isMuted;
-                        applyMuteContrast();
+                        applyIconDimming();
                         Consumer.write(MEDIA_VOLUME_MUTE);
                         if (activeOverlay == OVERLAY_NONE) drawCurrentView();
                         break;
@@ -508,5 +508,6 @@ void loop() {
     handleScrollTick();
     checkSerialTimeout();
     handleKeypad();
+    checkPeriodicInversion(display);
 }
 
