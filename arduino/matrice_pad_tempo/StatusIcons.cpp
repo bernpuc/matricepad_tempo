@@ -1,24 +1,24 @@
 #include "StatusIcons.h"
 
 void drawCircleIcon(Adafruit_SSD1306 &display, bool isMute) {
-    display.fillCircle(64, 16, 15, SSD1306_WHITE);
-    // Thin black ring inset from the outer edge, breaking up the flat white
-    // disc with a bit of definition.
-    display.drawCircle(64, 16, 14, SSD1306_BLACK);
+    // Outline ring instead of a solid disc -- the previous fillCircle was the
+    // single largest static-brightness area driving OLED burn-in risk.
+    display.drawCircle(64, 16, 15, SSD1306_WHITE);
+    display.drawCircle(64, 16, 14, SSD1306_WHITE);
     if (isMute) {
-        // Speaker body
-        display.fillRect(50, 13, 5, 7, SSD1306_BLACK);
-        // Speaker cone (horn)
-        display.fillTriangle(54, 13, 54, 20, 62, 24, SSD1306_BLACK);
-        display.fillTriangle(54, 13, 62,  8, 62, 24, SSD1306_BLACK);
-        // X mark (two thick diagonal lines each)
-        display.drawLine(65, 12, 72, 20, SSD1306_BLACK);
-        display.drawLine(66, 12, 73, 20, SSD1306_BLACK);
-        display.drawLine(65, 20, 72, 12, SSD1306_BLACK);
-        display.drawLine(66, 20, 73, 12, SSD1306_BLACK);
+        // Speaker body (outline)
+        display.drawRect(50, 13, 5, 7, SSD1306_WHITE);
+        // Speaker cone (horn, outline)
+        display.drawTriangle(54, 13, 54, 20, 62, 24, SSD1306_WHITE);
+        display.drawTriangle(54, 13, 62,  8, 62, 24, SSD1306_WHITE);
+        // X mark (already thin lines, not a solid fill)
+        display.drawLine(65, 12, 72, 20, SSD1306_WHITE);
+        display.drawLine(66, 12, 73, 20, SSD1306_WHITE);
+        display.drawLine(65, 20, 72, 12, SSD1306_WHITE);
+        display.drawLine(66, 20, 73, 12, SSD1306_WHITE);
     } else {
-        // Paused: solid right-pointing play arrow
-        display.fillTriangle(76, 16, 58, 6, 58, 26, SSD1306_BLACK);
+        // Paused: outline right-pointing play arrow
+        display.drawTriangle(76, 16, 58, 6, 58, 26, SSD1306_WHITE);
     }
 }
 
@@ -45,6 +45,46 @@ void checkPeriodicInversion(Adafruit_SSD1306 &display) {
         inverted = false;
         lastToggle = now;
     }
+}
+
+// After this much continuous dim (muted/paused) time, blank the panel
+// outright rather than leaving even a dimmed icon lit indefinitely.
+static const unsigned long IDLE_BLANK_MS = 5UL * 60UL * 1000UL;  // 5 minutes
+
+static unsigned long s_dimSince = 0;
+static bool s_dimArmed = false;
+static bool s_blanked  = false;
+
+void checkIdleBlank(Adafruit_SSD1306 &display, bool dimActive) {
+    if (!dimActive) {
+        s_dimArmed = false;
+        if (s_blanked) {
+            display.ssd1306_command(SSD1306_DISPLAYON);
+            s_blanked = false;
+        }
+        return;
+    }
+
+    unsigned long now = millis();
+    if (!s_dimArmed) {
+        s_dimSince = now;
+        s_dimArmed = true;
+        return;
+    }
+
+    if (!s_blanked && now - s_dimSince >= IDLE_BLANK_MS) {
+        display.ssd1306_command(SSD1306_DISPLAYOFF);
+        s_blanked = true;
+    }
+}
+
+void wakeIdleBlank(Adafruit_SSD1306 &display) {
+    if (s_blanked) {
+        display.ssd1306_command(SSD1306_DISPLAYON);
+        s_blanked = false;
+    }
+    s_dimSince = millis();
+    s_dimArmed = true;
 }
 
 void showOverlayBanner(Adafruit_SSD1306 &display, int textSize, int x, int y, const char *text) {

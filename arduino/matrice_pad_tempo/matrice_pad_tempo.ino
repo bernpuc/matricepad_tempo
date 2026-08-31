@@ -49,7 +49,7 @@
 // when the wire format itself (field count/order) changes; FIRMWARE_VERSION
 // is diagnostic only.
 #define PROTOCOL_VERSION 1
-#define FIRMWARE_VERSION "1.1.1"
+#define FIRMWARE_VERSION "1.2.0"
 
 // ── Bar layout (BARS view) ────────────────────────────────────────────────────
 // 16 bars * 8px slot (6px bar + 2px gap) = 128px, exactly fills the screen width.
@@ -407,6 +407,7 @@ void handleDisplayModeButton() {
     }
     if ((millis() - lastDebounceTime) > debounceDelay) {
         if (reading == LOW && lastButtonState == HIGH) {
+            wakeIdleBlank(display);
             currentDisplayMode = (currentDisplayMode == MODE_TEXT) ? MODE_BARS : MODE_TEXT;
             activeOverlay = OVERLAY_NONE;
             drawCurrentView();
@@ -420,6 +421,7 @@ void handleDisplayModeButton() {
 void handleEncoderRotation() {
     bool clockwise;
     if (tickEncoder(encoderState, ENCODER_PIN_CLK, ENCODER_PIN_DT, ENCODER_DEBOUNCE_MS, clockwise)) {
+        wakeIdleBlank(display);
         Consumer.write(clockwise ? MEDIA_VOLUME_UP : MEDIA_VOLUME_DOWN);
 
         char overlayText[16];
@@ -479,6 +481,7 @@ void handleKeypad() {
         for (int i = 0; i < LIST_MAX; i++) {
             Key k = customKeypad.key[i];
             if (k.kstate == PRESSED) {
+                wakeIdleBlank(display);
                 switch (k.kchar) {
                     case 'M':
                         isMuted = !isMuted;
@@ -509,5 +512,6 @@ void loop() {
     checkSerialTimeout();
     handleKeypad();
     checkPeriodicInversion(display);
+    checkIdleBlank(display, isMuted || isPaused);
 }
 
