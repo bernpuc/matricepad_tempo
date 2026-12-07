@@ -92,16 +92,21 @@ Registered by shelling out to `schtasks.exe` from the install section, targeting
 | Property | Value |
 |---|---|
 | Task name | `MatricePadApp` |
-| Trigger | At log on (`/SC ONLOGON`), current user |
+| Trigger | At log on (`/SC ONLOGON`), current user, **repeating every 5 minutes indefinitely** (set by `Configure-Task.ps1`) |
 | Action | Run `MatricePadApp.exe` from the install directory |
 | Run level | Least privilege (`/RL LIMITED`) — no elevation; the app needs no admin rights at runtime |
+| Execution time limit | None (`schtasks`' default of 72 hours removed by `Configure-Task.ps1`) |
+| Multiple instances | Ignore new — so each 5-minute repetition is a no-op while the app is running |
+| Power | Starts on battery and keeps running on battery |
 
 Install sequence:
 1. `taskkill /F /IM MatricePadApp.exe` and `schtasks /Delete /TN MatricePadApp /F` — best-effort, ignoring failure (nothing running/registered on a first install) — so re-running the installer over an existing install behaves as an upgrade (§8)
 2. Copy files (§4)
 3. Write registry uninstall entries (§11) and `WriteUninstaller`
-4. `schtasks /Create ...` to register the task
+4. `schtasks /Create ...` to register the task, then `Configure-Task.ps1` (copied into `$INSTDIR`, run elevated via `powershell -File`) to apply the settings `schtasks /Create` can't express — see below
 5. `schtasks /Run /TN MatricePadApp` to launch it immediately — deliberately *not* a raw `Exec` of the exe, so the app runs under the task's own least-privilege security context from the start, rather than briefly inheriting the elevated installer's admin token until the next logon
+
+**Why `Configure-Task.ps1` exists (self-healing):** plain `schtasks /Create /SC ONLOGON` leaves a 72-hour execution time limit, after which Task Scheduler force-kills the app silently and nothing restarts it until the next logon — on an always-on PC that meant a blank Panel ("Waiting for data...") days later. Task Scheduler's "restart on failure" setting is *not* a fix: it only covers failures to launch, not a process that exits non-zero. Instead the logon trigger repeats every 5 minutes with "ignore new instance": a no-op while the app runs, and a restart within 5 minutes if it ever dies (crash, the app's own hang watchdog, a kill). The app also holds a per-session single-instance mutex as a second guard, and steps aside from the COM port while `MatricePadApp.FirmwareUpdater` is running so a repetition firing mid-flash can't grab it. To repair an existing install by hand, run elevated: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\MatricePad\Configure-Task.ps1"`.
 
 Uninstall sequence: stop the process, delete the task (§9).
 

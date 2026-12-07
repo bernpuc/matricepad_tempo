@@ -141,6 +141,17 @@ Section "Install"
   nsExec::ExecToLog 'schtasks /Create /TN "${TASK_NAME}" /TR "\"$INSTDIR\${EXE_NAME}\"" /SC ONLOGON /RL LIMITED /F'
   Pop $0
 
+  ; schtasks /Create can't set these, and its defaults are wrong for an
+  ; always-on companion: a 72-hour execution time limit (Task Scheduler
+  ; force-kills it after 3 days and never restarts it), no recovery after a
+  ; crash, and no running on battery. Configure-Task.ps1 removes the time
+  ; limit and adds a 5-minute repeat with IgnoreNew so a dead companion is
+  ; back within 5 minutes -- see the script for details. Also copied into
+  ; $INSTDIR so an existing install can be repaired by hand.
+  File "Configure-Task.ps1"
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Configure-Task.ps1" -TaskName "${TASK_NAME}"'
+  Pop $0
+
   ; Launch immediately via the task itself (not a raw Exec) so it runs under
   ; the task's own least-privilege context rather than inheriting this
   ; elevated installer's admin token -- gets it running for the current

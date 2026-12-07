@@ -22,10 +22,20 @@ public class Worker(
 
     private string _lastSentPacket = "";
     private DateTime _lastSendTimeUtc = DateTime.MinValue;
+    private int _lastConnectionGeneration;
+
+    // Hang watchdog: if the main loop hasn't completed a tick in this long,
+    // something is wedged (a COM call into the audio stack, a driver-level
+    // serial hang). Nothing in-process can reliably unstick that, so log it and
+    // terminate -- the scheduled task's 5-minute repeat trigger restarts us.
+    private static readonly TimeSpan HangThreshold = TimeSpan.FromSeconds(60);
+    private long _lastTickCompletedTicks = DateTime.UtcNow.Ticks;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("MatricePadApp starting");
+        logger.LogInformation("MatricePadApp {Version} starting", typeof(Worker).Assembly.GetName().Version);
+        StartHangWatchdog(stoppingToken);
+        serialManager.Start();
 
         // Each of these performs its own first-time audio-subsystem COM
         // initialization on its own thread; starting them at the same instant
@@ -45,6 +55,8 @@ public class Worker(
             {
                 logger.LogError(ex, "Unhandled exception in main loop");
             }
+
+            Interlocked.Exchange(ref _lastTickCompletedTicks, DateTime.UtcNow.Ticks);
         }
 
         logger.LogInformation("MatricePadApp stopping");
@@ -68,13 +80,60 @@ public class Worker(
 
         var now = DateTime.UtcNow;
         var contentChanged = encoded != _lastSentPacket;
-        if (contentChanged || (now - _lastSendTimeUtc).TotalMilliseconds >= _options.KeepaliveIntervalMs)
+
+        // A fresh connection (board just plugged in / reset) shows "Waiting
+        // for data..." until it gets a packet -- send one right away rather
+        // than waiting out the keepalive interval.
+        var connectionGeneration = serialManager.ConnectionGeneration;
+        var reconnected = connectionGeneration != _lastConnectionGeneration;
+
+        if (contentChanged || reconnected || (now - _lastSendTimeUtc).TotalMilliseconds >= _options.KeepaliveIntervalMs)
         {
-            serialManager.Send(encoded);
-            logger.Log(LogLevel.Debug, contentChanged ? "Packet sent (content change): {Packet}" : "Keepalive sent: {Packet}", encoded.TrimEnd('\n'));
-            _lastSentPacket = encoded;
-            _lastSendTimeUtc = now;
+            // Only record the packet as sent if it actually went out, so a
+            // dropped packet (board absent) is retried on the next tick.
+            if (serialManager.Send(encoded))
+            {
+                logger.Log(LogLevel.Debug, contentChanged ? "Packet sent (content change): {Packet}" : "Keepalive sent: {Packet}", encoded.TrimEnd('\n'));
+                _lastSentPacket = encoded;
+                _lastSendTimeUtc = now;
+                _lastConnectionGeneration = connectionGeneration;
+            }
         }
+    }
+
+    private void StartHangWatchdog(CancellationToken stoppingToken)
+    {
+        var checkInterval = TimeSpan.FromSeconds(10);
+        var thread = new Thread(() =>
+        {
+            var lastCheckUtc = DateTime.UtcNow;
+            while (!stoppingToken.WaitHandle.WaitOne(checkInterval))
+            {
+                var nowUtc = DateTime.UtcNow;
+                if (nowUtc - lastCheckUtc > checkInterval * 3)
+                {
+                    // This thread itself overslept: the machine was asleep or
+                    // hibernating, not hung. Give the main loop a fresh window.
+                    Interlocked.Exchange(ref _lastTickCompletedTicks, nowUtc.Ticks);
+                }
+
+                lastCheckUtc = nowUtc;
+                var lastTick = new DateTime(Interlocked.Read(ref _lastTickCompletedTicks), DateTimeKind.Utc);
+                var stalledFor = nowUtc - lastTick;
+                if (stalledFor > HangThreshold)
+                {
+                    logger.LogCritical(
+                        "Main loop has not completed a tick in {Seconds:F0}s -- exiting so the scheduled task can restart the companion",
+                        stalledFor.TotalSeconds);
+                    // FailFast rather than a graceful exit: graceful shutdown waits
+                    // on the very loop that's hung. The file logger writes
+                    // synchronously, so the line above is already on disk.
+                    Environment.FailFast($"MatricePadApp main loop hung for {stalledFor.TotalSeconds:F0}s");
+                }
+            }
+        })
+        { IsBackground = true, Name = "HangWatchdog" };
+        thread.Start();
     }
 
     /// <summary>

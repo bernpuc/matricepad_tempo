@@ -337,8 +337,8 @@ Runs every `MainLoopIntervalMs` (50ms, ~20fps -- fast enough for a smooth bar gr
    - Otherwise: apply title parser per source selection, apply ASCII sanitization
    - Always populate `Volume`, `IsMuted` from `AudioState`, `BarLevels` from step 3, `ElapsedSec`/`DurationSec` from step 4
    - Derive `Paused`: `true` when the browser source reports `PlaybackStatus.Paused`, or when the no-active-session case is falling back to `_lastPlaying` (paused persistence); `false` for actively playing or window-title sources
-6. If packet content differs from last sent, or `KeepaliveIntervalMs` has elapsed: call `ISerialManager.Send(packet.Encode())`
-7. Update last-sent packet and timestamp
+6. If packet content differs from last sent, the board has just (re)connected (`ISerialManager.ConnectionGeneration` changed), or `KeepaliveIntervalMs` has elapsed: call `ISerialManager.Send(packet.Encode())`
+7. Only if `Send` returned true (board connected), update last-sent packet, timestamp and connection generation -- a dropped packet is retried next tick
 
 There is nothing analogous to the old `APPVOL:+/-` handling -- the Panel sends nothing back, so the main loop is the only producer of serial traffic.
 
@@ -348,6 +348,9 @@ There is nothing analogous to the old `APPVOL:+/-` handling -- the Panel sends n
 
 - Registered by the installer as a Task Scheduler task with an "At log on" trigger, running as the interactive user (not SYSTEM) -- no elevation needed to run, only to register the task during install.
 - Runs as an ordinary user-mode process for the duration of the login session; exits on logoff (nothing needs to persist across logoff, per section 1).
+- **Self-healing:** the task's logon trigger repeats every 5 minutes (ignore-new), so if the process dies it is back within 5 minutes (see `docs/spec-installer.md` §6). A per-session named mutex (`Local\MatricePadApp.Companion`) makes any second copy exit immediately. A hang watchdog thread in `Worker` calls `Environment.FailFast` if the main loop hasn't completed a tick in 60s (ignoring time the machine spent asleep), handing recovery to that repeat trigger.
+- **Serial link:** `SerialManager` connects on its own background thread. While the board is absent, `Send()` drops packets and returns immediately -- it never blocks the main loop. Discovery polls `SerialPort.GetPortNames()` once a second and only runs the WMI VID:PID query when that list changes (or every 30s), so a replugged board reconnects within ~1s plus the board's 2s boot delay, and the first packet goes out on the very next tick (`ConnectionGeneration`). Writes have a 1s timeout (`ArduinoSerial.Open`), so a wedged board can't hang the app. The port is left alone while `MatricePadApp.FirmwareUpdater` is running.
+- **Audio devices:** `AudioDeviceWatcher` subscribes to Core Audio endpoint notifications; `AudioStateProvider` and `AudioCaptureProvider` re-acquire the default output device / restart loopback capture when it changes, is removed, or errors (e.g. `AUDCLNT_E_DEVICE_INVALIDATED`). No audio device at startup is no longer fatal.
 - On process exit (logoff, `Ctrl+C` if run interactively, or Task Scheduler stop): signal the WinRT polling loop and audio capture loop to exit, dispose serial port and loopback capture cleanly via `IHostApplicationLifetime`/`CancellationToken`.
 
 ---
@@ -357,8 +360,7 @@ There is nothing analogous to the old `APPVOL:+/-` handling -- the Panel sends n
 | Event | Level |
 |---|---|
 | App start/stop | Information |
-| Serial connection established/lost | Information |
-| Serial reconnect attempts | Warning |
+| Serial connected / disconnected / waiting for board / port busy (state transitions only, never per attempt) | Information (disconnect: Warning) |
 | Packet sent (content change) | Debug |
 | Keepalive sent | Debug |
 | WinRT metadata retrieved | Debug |
@@ -366,6 +368,8 @@ There is nothing analogous to the old `APPVOL:+/-` handling -- the Panel sends n
 | Audio capture device open/close | Information |
 | Audio capture errors (e.g. device disconnected) | Warning |
 | Unhandled exceptions in loops | Error |
+| Unhandled exception terminating the process; main-loop hang watchdog | Critical |
+| Second instance exiting | Information |
 | Lines received from Panel (diagnostic only, no commands) | Debug |
 
-Target: a rolling file sink under `%APPDATA%\MatricePad\logs\` for Warning and above; optionally Debug in development. No Windows Event Log sink -- that's a service-oriented target and this runs per-user, not as a service.
+Target: a rolling file sink under `%APPDATA%\MatricePad\logs\` for Information and above (`Microsoft.*` categories at Warning), 14-day retention; optionally Debug in development. No Windows Event Log sink -- that's a service-oriented target and this runs per-user, not as a service. `Program.cs` calls `ClearProviders()` because `Host.CreateApplicationBuilder` otherwise adds an EventLog provider on Windows by default, which was copying every warning into the Windows Application log.

@@ -2,7 +2,9 @@ namespace MatricePadApp.Logging;
 
 /// <summary>
 /// Minimal rolling-by-date file sink. Per-user app (%APPDATA%), not a service,
-/// so there's deliberately no Windows Event Log provider here.
+/// so there's deliberately no Windows Event Log provider (Program.cs clears the
+/// host's default providers, EventLog included, and registers only this one).
+/// Keeps the last 14 days of daily files.
 ///
 /// Level filtering is delegated entirely to the standard "Logging:File:LogLevel"
 /// config section (via this ProviderAlias) rather than a constructor argument --
@@ -17,13 +19,62 @@ public sealed class FileLoggerProvider(string logDirectory) : ILoggerProvider
 
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);
 
+    // Daily files older than this are deleted when a new day's file is started.
+    private const int RetentionDays = 14;
+
+    private DateOnly _currentDay;
+
     internal void Write(string line)
     {
-        Directory.CreateDirectory(logDirectory);
-        var path = Path.Combine(logDirectory, $"matricepad-{DateTime.Now:yyyy-MM-dd}.log");
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var path = Path.Combine(logDirectory, $"matricepad-{today:yyyy-MM-dd}.log");
         lock (_writeLock)
         {
-            File.AppendAllText(path, line + Environment.NewLine);
+            try
+            {
+                if (today != _currentDay)
+                {
+                    Directory.CreateDirectory(logDirectory);
+                    _currentDay = today;
+                    PruneOldLogs(today);
+                }
+
+                File.AppendAllText(path, line + Environment.NewLine);
+            }
+            catch (IOException)
+            {
+                // Logging must never take the app down (disk full, file locked
+                // by an editor/AV scanner) -- drop the line.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Same as above.
+            }
+        }
+    }
+
+    // Caller must hold _writeLock.
+    private void PruneOldLogs(DateOnly today)
+    {
+        var cutoff = today.AddDays(-RetentionDays);
+        foreach (var file in Directory.EnumerateFiles(logDirectory, "matricepad-*.log"))
+        {
+            var stamp = Path.GetFileNameWithoutExtension(file)["matricepad-".Length..];
+            if (DateOnly.TryParseExact(stamp, "yyyy-MM-dd", out var day) && day < cutoff)
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (IOException)
+                {
+                    // Try again at the next day rollover.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Same.
+                }
+            }
         }
     }
 

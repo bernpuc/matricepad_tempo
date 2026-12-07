@@ -17,11 +17,23 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
     private readonly double[] _hannWindow;
     private readonly double _hannWindowSum;
     private readonly List<float> _sampleBuffer = [];
-    private WasapiLoopbackCapture? _capture;
+    private static readonly TimeSpan RestartRetryDelay = TimeSpan.FromSeconds(2);
 
-    public AudioCaptureProvider(IOptions<MatricePadOptions> options, ILogger<AudioCaptureProvider> logger)
+    private readonly IAudioDeviceWatcher _deviceWatcher;
+    private volatile WasapiLoopbackCapture? _capture;
+    private bool _started;
+    private bool _needsRestart;
+    private bool _startFailureLogged;
+    private int _captureGeneration;
+    private DateTime _nextRestartUtc = DateTime.MinValue;
+
+    public AudioCaptureProvider(
+        IOptions<MatricePadOptions> options,
+        IAudioDeviceWatcher deviceWatcher,
+        ILogger<AudioCaptureProvider> logger)
     {
         _options = options.Value.AudioCapture;
+        _deviceWatcher = deviceWatcher;
         _logger = logger;
         _levels = new int[_options.NumBars];
         _bandEdges = LogSpace(_options.BandMinHz, _options.BandMaxHz, _options.NumBars + 1);
@@ -31,31 +43,94 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
 
     public void Start()
     {
-        try
-        {
-            _capture = new WasapiLoopbackCapture();
-            _capture.DataAvailable += OnDataAvailable;
-            _capture.RecordingStopped += (_, e) =>
-            {
-                if (e.Exception is not null)
-                {
-                    _logger.LogWarning(e.Exception, "Audio capture stopped unexpectedly");
-                }
-            };
-            _capture.StartRecording();
-            _logger.LogInformation("Audio capture started: {Format}", _capture.WaveFormat);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not open loopback device");
-        }
+        _started = true;
+        StartCapture();
     }
 
+    /// <summary>
+    /// Also the capture's self-healing hook: called every main-loop tick, so it
+    /// restarts the loopback capture (rate-limited) if it stopped on its own --
+    /// e.g. AUDCLNT_E_DEVICE_INVALIDATED when the output device goes away -- or
+    /// if Windows switched the default output, which a running loopback capture
+    /// doesn't follow by itself (it just goes silent on the old device).
+    /// </summary>
     public int[] GetBarLevels()
     {
+        if (_started &&
+            (Volatile.Read(ref _needsRestart) || _captureGeneration != _deviceWatcher.Generation) &&
+            DateTime.UtcNow >= _nextRestartUtc)
+        {
+            _nextRestartUtc = DateTime.UtcNow + RestartRetryDelay;
+            StopCapture();
+            StartCapture();
+        }
+
         lock (_lock)
         {
             return (int[])_levels.Clone();
+        }
+    }
+
+    private void StartCapture()
+    {
+        // Read the generation first so a change that lands mid-start still
+        // triggers another restart on a later tick.
+        _captureGeneration = _deviceWatcher.Generation;
+        Volatile.Write(ref _needsRestart, false);
+        try
+        {
+            var capture = new WasapiLoopbackCapture();
+            capture.DataAvailable += OnDataAvailable;
+            capture.RecordingStopped += (sender, e) =>
+            {
+                // Ignore the stop event of a capture we're replacing on purpose.
+                if (!ReferenceEquals(sender, _capture))
+                {
+                    return;
+                }
+
+                _logger.LogWarning("Audio capture stopped ({Reason}); restarting", e.Exception?.Message ?? "no error");
+                Volatile.Write(ref _needsRestart, true);
+            };
+            _capture = capture;
+            capture.StartRecording();
+            _logger.LogInformation("Audio capture started: {Format}", capture.WaveFormat);
+            _startFailureLogged = false;
+        }
+        catch (Exception ex)
+        {
+            if (!_startFailureLogged)
+            {
+                _logger.LogWarning("Could not open the loopback device ({Reason}); will keep retrying", ex.Message);
+                _startFailureLogged = true;
+            }
+
+            StopCapture();
+            Volatile.Write(ref _needsRestart, true);
+        }
+    }
+
+    private void StopCapture()
+    {
+        var capture = _capture;
+        _capture = null;
+        if (capture is not null)
+        {
+            capture.DataAvailable -= OnDataAvailable;
+            try
+            {
+                capture.Dispose();
+            }
+            catch
+            {
+                // A capture on a vanished device can throw on teardown; nothing to do.
+            }
+        }
+
+        lock (_lock)
+        {
+            _sampleBuffer.Clear();
+            Array.Clear(_levels);
         }
     }
 
@@ -63,7 +138,12 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
     {
         try
         {
-            var format = _capture!.WaveFormat;
+            if (sender is not WasapiCapture capture)
+            {
+                return;
+            }
+
+            var format = capture.WaveFormat;
             var channels = format.Channels;
             var bytesPerSample = format.BitsPerSample / 8;
             var isFloat = format.Encoding == WaveFormatEncoding.IeeeFloat;
@@ -195,13 +275,8 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
 
     public void Dispose()
     {
-        if (_capture is not null)
-        {
-            _capture.DataAvailable -= OnDataAvailable;
-            _capture.StopRecording();
-            _capture.Dispose();
-        }
-
+        _started = false;
+        StopCapture();
         GC.SuppressFinalize(this);
     }
 }

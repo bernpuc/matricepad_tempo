@@ -16,7 +16,45 @@ if (args.Length > 0 && args[0] == "--migrate-appsettings")
     return;
 }
 
+var logDirectory = Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MatricePad", "logs");
+var fileLoggerProvider = new FileLoggerProvider(logDirectory);
+
+// Last-chance crash record. Without this an unhandled exception on any
+// background thread kills the process with nothing in our own log -- the
+// scheduled task's 5-minute repeat brings it back, but we'd never know why.
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+    fileLoggerProvider.Write(
+        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [Critical] MatricePadApp: Unhandled exception, process terminating{Environment.NewLine}{e.ExceptionObject}");
+
+// Single instance per user session. The scheduled task already uses
+// MultipleInstances=IgnoreNew, but a manual launch (double-click, dotnet run)
+// alongside it would otherwise fight it for the COM port.
+using var singleInstance = new Mutex(initiallyOwned: false, @"Local\MatricePadApp.Companion");
+try
+{
+    if (!singleInstance.WaitOne(TimeSpan.Zero))
+    {
+        fileLoggerProvider.Write(
+            $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [Information] MatricePadApp: Another instance is already running; exiting");
+        return;
+    }
+}
+catch (AbandonedMutexException)
+{
+    // Previous instance was killed (taskkill /F by the installer or Firmware
+    // Updater) without releasing it -- we now own it, carry on.
+}
+
 var builder = Host.CreateApplicationBuilder(args);
+
+// The default builder adds Console, Debug, EventSource and (on Windows)
+// EventLog providers. EventLog was copying every warning into the Windows
+// Application log -- thousands of entries a day while the board was
+// unplugged -- and there's no console (WinExe). Our own file log is the
+// one place diagnostics go.
+builder.Logging.ClearProviders();
+builder.Logging.AddProvider(fileLoggerProvider);
 
 // appsettings.json ships with the installer and is overwritten on every
 // upgrade (see Installer.nsi) so new default keys always reach existing
@@ -27,6 +65,7 @@ builder.Configuration.AddJsonFile("appsettings.local.json", optional: true, relo
 
 builder.Services.Configure<MatricePadOptions>(builder.Configuration.GetSection(MatricePadOptions.SectionName));
 
+builder.Services.AddSingleton<IAudioDeviceWatcher, AudioDeviceWatcher>();
 builder.Services.AddSingleton<IAudioStateProvider, AudioStateProvider>();
 builder.Services.AddSingleton<ISerialManager, SerialManager>();
 builder.Services.AddSingleton<MediaInfoProvider>();
@@ -34,10 +73,6 @@ builder.Services.AddSingleton<IMediaInfoProvider>(sp => sp.GetRequiredService<Me
 builder.Services.AddSingleton<AudioCaptureProvider>();
 builder.Services.AddSingleton<IAudioCaptureProvider>(sp => sp.GetRequiredService<AudioCaptureProvider>());
 builder.Services.AddHostedService<Worker>();
-
-var logDirectory = Path.Combine(
-    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MatricePad", "logs");
-builder.Logging.AddProvider(new FileLoggerProvider(logDirectory));
 
 var host = builder.Build();
 host.Run();

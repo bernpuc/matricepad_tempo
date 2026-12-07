@@ -10,12 +10,22 @@ namespace MatricePad.SerialCore;
 /// the port opens without error, yet the board never receives a single
 /// byte, depending on whatever DTR state happened to be left over from a
 /// prior session. Must be set explicitly on every open.
+///
+/// WriteTimeout is also set explicitly: SerialPort's default is infinite, and
+/// a board that stops draining its CDC endpoint (wedged sketch, half-detached
+/// USB) would otherwise block Write() forever -- hanging whichever thread
+/// called it, and with it everything waiting on that thread's locks.
 /// </summary>
 public static class ArduinoSerial
 {
-    public static SerialPort Open(string portName, int baudRate, int readTimeoutMs = 500)
+    public static SerialPort Open(string portName, int baudRate, int readTimeoutMs = 500, int writeTimeoutMs = 1000)
     {
-        var port = new SerialPort(portName, baudRate) { NewLine = "\n", ReadTimeout = readTimeoutMs };
+        var port = new SerialPort(portName, baudRate)
+        {
+            NewLine = "\n",
+            ReadTimeout = readTimeoutMs,
+            WriteTimeout = writeTimeoutMs,
+        };
         port.DtrEnable = true;
         port.RtsEnable = true;
         port.Open();
