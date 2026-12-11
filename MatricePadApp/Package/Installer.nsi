@@ -121,6 +121,9 @@ Section "Install"
   ; Updater is something the user needs to actively find and launch. See
   ; docs/spec-firmwareUpdater.md §8.
   CreateDirectory "${START_MENU_DIR}"
+  ; v1.1.0 named the Updater's shortcut "Check Firmware Version"; upgrades
+  ; never removed it, leaving two shortcuts to the same tool.
+  Delete "${START_MENU_DIR}\Check Firmware Version.lnk"
   CreateShortcut "${START_MENU_DIR}\Matrice Pad Tempo Firmware Updater.lnk" "$INSTDIR\${UPDATER_DIR_NAME}\${UPDATER_EXE_NAME}"
 
   ; The user-facing off switch. The scheduled task relaunches the companion
