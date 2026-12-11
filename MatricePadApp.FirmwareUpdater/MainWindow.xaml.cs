@@ -51,6 +51,7 @@ public partial class MainWindow : Window
         CheckButton.IsEnabled = false;
         CandidatePanel.Visibility = Visibility.Collapsed;
         FlashButton.Visibility = Visibility.Collapsed;
+        ForceFlashButton.Visibility = Visibility.Collapsed;
         OutputLog.Clear();
 
         StopCompanion();
@@ -142,15 +143,22 @@ public partial class MainWindow : Window
                 ShowFlashButton(candidate);
                 return true;
 
-            case HandshakeOutcome.NoResponse:
-                AppendLog("Couldn't detect a firmware version -- this may be older firmware, or the board isn't fully connected.");
-                AppendLog("You can still update to the bundled firmware version below.");
-                ShowFlashButton(candidate);
+            // The USB IDs we search for are shared by every Arduino Leonardo /
+            // SparkFun Pro Micro, so a board that doesn't answer VERSION? with
+            // PONG is most likely someone's *other* Arduino project. Never offer
+            // the normal update for it -- flashing would erase that project.
+            // The forced path exists only for a genuine Matrice Pad on very old
+            // firmware, behind an explicit warning.
+            case HandshakeOutcome.NoResponse or HandshakeOutcome.UnrecognizedResponse:
+                AppendLog(result.Outcome == HandshakeOutcome.NoResponse
+                    ? $"The board on {candidate.PortName} didn't identify itself as a Matrice Pad Tempo."
+                    : $"The board on {candidate.PortName} answered, but not like a Matrice Pad Tempo: {result.RawResponse}");
+                AppendLog("It may be a different Arduino-type device. Unplug anything that isn't your Matrice Pad and check again.");
+                AppendLog("Only if you're sure this IS your Matrice Pad (e.g. very old firmware), use \"Force Update...\".");
+                _lastCandidate = candidate;
+                ForceFlashButton.Visibility = Visibility.Visible;
+                ForceFlashButton.IsEnabled = true;
                 return true;
-
-            case HandshakeOutcome.UnrecognizedResponse:
-                AppendLog($"Unrecognized response from the board: {result.RawResponse}");
-                return false;
 
             case HandshakeOutcome.Error:
                 AppendLog($"Couldn't talk to {candidate.PortName}: {result.Error?.Message}");
@@ -168,7 +176,36 @@ public partial class MainWindow : Window
         FlashButton.IsEnabled = true;
     }
 
-    private async void FlashButton_Click(object sender, RoutedEventArgs e)
+    private async void FlashButton_Click(object sender, RoutedEventArgs e) => await RunFlashFlowAsync();
+
+    private async void ForceFlashButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastCandidate is null)
+        {
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"The board on {_lastCandidate.PortName} did not identify itself as a Matrice Pad Tempo.\n\n" +
+            "If it is a different Arduino-type device, flashing will ERASE whatever program is on it " +
+            "and replace it with Matrice Pad Tempo firmware.\n\n" +
+            "Only continue if you are sure this is your Matrice Pad Tempo.\n\nFlash it anyway?",
+            "Force firmware update?",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+        {
+            AppendLog("Forced update cancelled.");
+            return;
+        }
+
+        ForceFlashButton.Visibility = Visibility.Collapsed;
+        await RunFlashFlowAsync();
+    }
+
+    private async Task RunFlashFlowAsync()
     {
         if (_lastCandidate is null)
         {

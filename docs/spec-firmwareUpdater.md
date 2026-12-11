@@ -69,7 +69,7 @@ Two-step approach, refined by testing live against the real board:
 3. **More than one candidate:** list each by friendly name + COM port and require an explicit pick. Never silently guess — this dev machine alone enumerates COM9's Leonardo *and* several unrelated SparkFun Pro Micros (COM5–8, other personal projects); flashing the wrong one is a much worse mistake than the companion app picking the wrong port to send display packets to.
 4. Open the chosen port with DTR/RTS asserted, send `VERSION?`, wait ~2s for `PONG||<protocol>||<firmware>`.
 5. Three-way outcome:
-   - **No response:** *"Couldn't detect a firmware version — this may be older firmware, or the board isn't fully connected."* Still offer to flash (with confirmation) — firmware predating the handshake can't identify itself any other way.
+   - **No response, or an unrecognized response:** treat it as *probably not a Matrice Pad*. The VID:PIDs searched are shared by every Leonardo/Pro Micro, so this is most likely someone's other Arduino project, and flashing would erase it. Explain that, suggest unplugging other Arduino-type devices, and **don't** offer the normal update. Only a separate **Force Update...** button is shown. It requires a Yes/No warning dialog that defaults to No and says flashing will erase whatever program is on the board. That path exists solely for a genuine Pad on firmware predating the handshake. (Changed 2026-12-11; previously "no response" offered the normal update.)
    - **Board's version < bundled version:** *"Update available: `<board>` → `<bundled>`."* Offer to flash.
    - **Board's version ≥ bundled version:** *"Firmware is already up to date."* No action offered — never auto-downgrade.
 

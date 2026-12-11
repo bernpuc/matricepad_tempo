@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MatricePadApp;
 using MatricePadApp.Diagnostics;
+using MatricePadApp.Lifecycle;
 using MatricePadApp.Logging;
 using MatricePadApp.Services;
 using MatricePadApp.Services.Interfaces;
@@ -28,6 +29,19 @@ AppDomain.CurrentDomain.UnhandledException += (_, e) =>
     fileLoggerProvider.Write(
         $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [Critical] MatricePadApp: Unhandled exception, process terminating{Environment.NewLine}{e.ExceptionObject}");
 
+// Start-menu "Stop"/"Start" commands (see CompanionControl). Then, while the
+// user has stopped the companion, every launch -- at logon, the task's
+// 5-minute repeat, the Firmware Updater's restart -- exits right here.
+if (CompanionControl.TryHandleCommand(args, fileLoggerProvider))
+{
+    return;
+}
+
+if (CompanionControl.IsStoppedByUser)
+{
+    return;
+}
+
 // Single instance per user session. The scheduled task already uses
 // MultipleInstances=IgnoreNew, but a manual launch (double-click, dotnet run)
 // alongside it would otherwise fight it for the COM port.
@@ -47,7 +61,16 @@ catch (AbandonedMutexException)
     // Updater) without releasing it -- we now own it, carry on.
 }
 
-var builder = Host.CreateApplicationBuilder(args);
+// Content root pinned to the exe's own folder. The default is the *current
+// directory*, so launching from anywhere else (a shortcut with a different
+// "Start in", a command prompt, a script) silently loaded no appsettings.json
+// at all -- empty ArduinoVidPidList, so the board was never found. Scheduled-
+// task launches only worked by luck: .NET special-cases a System32 cwd.
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory,
+});
 
 // The default builder adds Console, Debug, EventSource and (on Windows)
 // EventLog providers. EventLog was copying every warning into the Windows
@@ -77,7 +100,24 @@ builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<DiagnosticsMonitor>();
 
 var host = builder.Build();
+
+// "Stop" from the Start menu signals this event for a clean shutdown (port
+// closed, capture disposed) instead of killing the process.
+using var stopEvent = new EventWaitHandle(false, EventResetMode.ManualReset, CompanionControl.StopEventName);
+var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+var stopRegistration = ThreadPool.RegisterWaitForSingleObject(
+    stopEvent,
+    (_, _) =>
+    {
+        host.Services.GetRequiredService<ILogger<CompanionControlLog>>().LogInformation("Stop requested from the Start menu; shutting down");
+        lifetime.StopApplication();
+    },
+    null,
+    Timeout.Infinite,
+    executeOnlyOnce: true);
+
 host.Run();
+stopRegistration.Unregister(null);
 
 // Installer.nsi backs up the pre-upgrade appsettings.json to
 // appsettings.upgrade-backup.json before overwriting it, rather than copying
@@ -126,3 +166,7 @@ static void MigrateLegacyComPortOverride()
         // Leftover backup file is harmless clutter, not worth failing startup over.
     }
 }
+
+// Log category for the Stop-request line above (top-level statements can't
+// supply a type of their own).
+internal sealed class CompanionControlLog;

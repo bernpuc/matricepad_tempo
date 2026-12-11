@@ -123,6 +123,17 @@ Section "Install"
   CreateDirectory "${START_MENU_DIR}"
   CreateShortcut "${START_MENU_DIR}\Matrice Pad Tempo Firmware Updater.lnk" "$INSTDIR\${UPDATER_DIR_NAME}\${UPDATER_EXE_NAME}"
 
+  ; The user-facing off switch. The scheduled task relaunches the companion
+  ; every 5 minutes, so ending it in Task Manager doesn't stick; these write/
+  ; remove a per-user "stopped" marker instead (see Lifecycle/CompanionControl.cs).
+  ; No admin rights needed to use them.
+  CreateShortcut "${START_MENU_DIR}\Stop Matrice Pad Tempo Companion.lnk" "$INSTDIR\${EXE_NAME}" "--stop"
+  CreateShortcut "${START_MENU_DIR}\Start Matrice Pad Tempo Companion.lnk" "$INSTDIR\${EXE_NAME}" "--start"
+
+  ; Installing (or upgrading) means the user wants it running: clear any
+  ; earlier "Stop" so the launch at the end of this section isn't a no-op.
+  Delete "$APPDATA\MatricePad\stopped"
+
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${TASK_NAME}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${TASK_NAME}" "UninstallString" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${TASK_NAME}" "DisplayVersion" "${VERSION}"

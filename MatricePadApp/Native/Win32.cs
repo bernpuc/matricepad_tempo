@@ -21,4 +21,7 @@ internal static partial class Win32
 
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode)]
+    public static extern int MessageBox(nint hWnd, string text, string caption, uint type);
 }

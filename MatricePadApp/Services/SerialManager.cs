@@ -40,6 +40,8 @@ public class SerialManager : ISerialManager, IDisposable
 
     private enum LinkState { Unknown, Connected, WaitingForBoard, PausedForUpdater, OpenFailing }
 
+    private enum ConnectResult { Connected, NotAMatricePad, Failed }
+
     private readonly MatricePadOptions _options;
     private readonly ILogger<SerialManager> _logger;
     private readonly Lock _lock = new();
@@ -50,6 +52,7 @@ public class SerialManager : ISerialManager, IDisposable
     private CancellationTokenSource? _readCts;
     private LinkState _state = LinkState.Unknown;
     private string[] _lastPortNames = [];
+    private readonly HashSet<string> _rejectedPorts = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastWmiQueryUtc = DateTime.MinValue;
     private int _connectionGeneration;
 
@@ -80,6 +83,11 @@ public class SerialManager : ISerialManager, IDisposable
         if (_connectionThread is not null)
         {
             return;
+        }
+
+        if (_options.ArduinoVidPidList.Length == 0 && _options.ComPort is not { Length: > 0 })
+        {
+            _logger.LogWarning("No ArduinoVidPidList configured (is appsettings.json missing?) -- the board can't be found");
         }
 
         _connectionThread = new Thread(ConnectionLoop) { IsBackground = true, Name = "SerialConnection" };
@@ -132,18 +140,39 @@ public class SerialManager : ISerialManager, IDisposable
                     continue;
                 }
 
-                var portName = FindPortIfChanged();
-                if (portName is null)
+                var candidates = FindCandidatesIfChanged();
+                if (candidates.Count == 0)
                 {
                     SetState(LinkState.WaitingForBoard, "Waiting for the board to be plugged in");
                     _wake.WaitOne(DiscoveryPollMs);
                     continue;
                 }
 
-                if (!TryConnect(portName))
+                var anyRetryable = false;
+                foreach (var portName in candidates)
                 {
-                    // Force a fresh WMI lookup next time, but back off first.
-                    _lastPortNames = [];
+                    var result = TryConnect(portName);
+                    if (result == ConnectResult.Connected)
+                    {
+                        anyRetryable = false;
+                        break;
+                    }
+
+                    if (result == ConnectResult.NotAMatricePad)
+                    {
+                        _rejectedPorts.Add(portName);
+                    }
+                    else
+                    {
+                        anyRetryable = true;
+                    }
+                }
+
+                if (anyRetryable)
+                {
+                    // Force a fresh lookup next time (without forgetting which
+                    // ports were rejected), but back off first.
+                    _lastWmiQueryUtc = DateTime.MinValue;
                     _wake.WaitOne(_options.ReconnectDelayMs);
                 }
             }
@@ -157,34 +186,46 @@ public class SerialManager : ISerialManager, IDisposable
     }
 
     /// <summary>
-    /// Returns the board's port, but only pays for the WMI VID:PID query when
-    /// the system's COM port list changed since the last look (or every
-    /// <see cref="WmiRequeryInterval"/>). Returns null when nothing changed and
-    /// the last query found nothing.
+    /// Returns the ports worth trying, but only pays for the WMI VID:PID query
+    /// when the system's COM port list changed since the last look (or every
+    /// <see cref="WmiRequeryInterval"/>). Returns empty when nothing changed.
+    /// Ports already identified as not-a-Matrice-Pad are excluded until the
+    /// port list changes (i.e. something was plugged in or out).
     /// </summary>
-    private string? FindPortIfChanged()
+    private List<string> FindCandidatesIfChanged()
     {
         var portNames = SerialPort.GetPortNames();
         Array.Sort(portNames, StringComparer.OrdinalIgnoreCase);
+        var listChanged = !portNames.SequenceEqual(_lastPortNames, StringComparer.OrdinalIgnoreCase);
 
         if (_options.ComPort is { Length: > 0 } fixedPort)
         {
-            return portNames.Contains(fixedPort, StringComparer.OrdinalIgnoreCase) ? fixedPort : null;
+            _lastPortNames = portNames;
+            return portNames.Contains(fixedPort, StringComparer.OrdinalIgnoreCase) ? [fixedPort] : [];
         }
 
         var now = DateTime.UtcNow;
-        if (portNames.SequenceEqual(_lastPortNames, StringComparer.OrdinalIgnoreCase) &&
-            now - _lastWmiQueryUtc < WmiRequeryInterval)
+        if (!listChanged && now - _lastWmiQueryUtc < WmiRequeryInterval)
         {
-            return null;
+            return [];
+        }
+
+        if (listChanged)
+        {
+            // Something was plugged in or out: give previously rejected ports
+            // another chance (a different device may now be on that name).
+            _rejectedPorts.Clear();
         }
 
         _lastPortNames = portNames;
         _lastWmiQueryUtc = now;
-        return ArduinoPortFinder.FindCandidates(_options.ArduinoVidPidList).FirstOrDefault()?.PortName;
+        return ArduinoPortFinder.FindCandidates(_options.ArduinoVidPidList)
+            .Select(c => c.PortName)
+            .Where(p => !_rejectedPorts.Contains(p))
+            .ToList();
     }
 
-    private bool TryConnect(string portName)
+    private ConnectResult TryConnect(string portName)
     {
         SerialPort port;
         try
@@ -195,8 +236,8 @@ public class SerialManager : ISerialManager, IDisposable
         {
             // UnauthorizedAccess = something else has the port open (Arduino IDE
             // serial monitor, a second copy of this app). Keep retrying quietly.
-            SetState(LinkState.OpenFailing, $"Found the board on {portName} but couldn't open it ({ex.Message}); will keep retrying");
-            return false;
+            SetState(LinkState.OpenFailing, $"Found a candidate board on {portName} but couldn't open it ({ex.Message}); will keep retrying");
+            return ConnectResult.Failed;
         }
 
         try
@@ -208,10 +249,15 @@ public class SerialManager : ISerialManager, IDisposable
             if (_shutdown.Token.WaitHandle.WaitOne(2000))
             {
                 port.Dispose();
-                return false;
+                return ConnectResult.Failed;
             }
 
-            var firmware = PerformVersionHandshake(port);
+            var (identity, firmware) = IdentifyBoard(port, portName);
+            if (identity != ConnectResult.Connected)
+            {
+                port.Dispose();
+                return identity;
+            }
 
             lock (_lock)
             {
@@ -222,7 +268,7 @@ public class SerialManager : ISerialManager, IDisposable
             Interlocked.Increment(ref _connectionGeneration);
             _state = LinkState.Connected;
             _logger.LogInformation("Board connected on {Port} ({Firmware})", portName, firmware);
-            return true;
+            return ConnectResult.Connected;
         }
         catch (Exception ex)
         {
@@ -236,32 +282,54 @@ public class SerialManager : ISerialManager, IDisposable
             }
 
             SetState(LinkState.OpenFailing, $"Connection to {portName} failed during setup ({ex.Message}); will keep retrying");
-            return false;
+            return ConnectResult.Failed;
         }
     }
 
-    // Best-effort: any failure here just means a less useful log line, it
-    // never blocks the connection. Returns a short description for logging.
-    private string PerformVersionHandshake(SerialPort port)
+    /// <summary>
+    /// Only a board that answers VERSION? with PONG is a Matrice Pad. The USB
+    /// VID:PIDs we match on are shared by every Arduino Leonardo / SparkFun Pro
+    /// Micro, so without this the companion would stream song data into
+    /// whatever unrelated Arduino project a user happens to have plugged in.
+    /// Exception: an explicit ComPort override is trusted even without PONG
+    /// (escape hatch for very old firmware that predates the handshake).
+    /// </summary>
+    private (ConnectResult Result, string Description) IdentifyBoard(SerialPort port, string portName)
     {
         var result = FirmwareHandshake.Perform(port);
+        if (result.Outcome == HandshakeOutcome.NoResponse)
+        {
+            // One retry: a slow-booting board can miss the first request.
+            result = FirmwareHandshake.Perform(port);
+        }
+
+        var overridden = _options.ComPort is { Length: > 0 };
         switch (result.Outcome)
         {
             case HandshakeOutcome.Success when result.ProtocolVersion == ExpectedProtocolVersion:
-                return $"firmware {result.FirmwareVersion}, protocol {result.ProtocolVersion}";
+                return (ConnectResult.Connected, $"firmware {result.FirmwareVersion}, protocol {result.ProtocolVersion}");
+
             case HandshakeOutcome.Success:
                 _logger.LogWarning(
-                    "Firmware protocol version mismatch: companion expects {Expected}, board reports {Actual} (firmware {Firmware})",
+                    "Firmware protocol version mismatch: companion expects {Expected}, board reports {Actual} (firmware {Firmware}) -- run the Firmware Updater",
                     ExpectedProtocolVersion, result.ProtocolVersion, result.FirmwareVersion);
-                return $"firmware {result.FirmwareVersion}, protocol {result.ProtocolVersion} MISMATCH";
-            case HandshakeOutcome.NoResponse:
-                return "no handshake response -- older firmware?";
-            case HandshakeOutcome.UnrecognizedResponse:
-                _logger.LogWarning("Unrecognized firmware handshake response: {Line}", result.RawResponse);
-                return "unrecognized handshake response";
+                return (ConnectResult.Connected, $"firmware {result.FirmwareVersion}, protocol {result.ProtocolVersion} MISMATCH");
+
+            case HandshakeOutcome.NoResponse or HandshakeOutcome.UnrecognizedResponse when overridden:
+                _logger.LogWarning(
+                    "Board on {Port} didn't identify itself as a Matrice Pad ({Outcome}); connecting anyway because ComPort is set explicitly",
+                    portName, result.Outcome);
+                return (ConnectResult.Connected, "unidentified, ComPort override");
+
+            case HandshakeOutcome.NoResponse or HandshakeOutcome.UnrecognizedResponse:
+                _logger.LogInformation(
+                    "Ignoring the board on {Port}: it's an Arduino-type device but didn't identify itself as a Matrice Pad ({Outcome}{Raw}). It won't be tried again until it's unplugged or another device is plugged in",
+                    portName, result.Outcome, result.RawResponse is null ? "" : $": \"{result.RawResponse}\"");
+                return (ConnectResult.NotAMatricePad, "");
+
             default:
-                _logger.LogWarning(result.Error, "Firmware handshake failed");
-                return "handshake failed";
+                SetState(LinkState.OpenFailing, $"Handshake with {portName} failed ({result.Error?.Message}); will keep retrying");
+                return (ConnectResult.Failed, "");
         }
     }
 
@@ -328,7 +396,7 @@ public class SerialManager : ISerialManager, IDisposable
 
         _port = null;
         _state = LinkState.Unknown;
-        _lastPortNames = [];
+        _lastWmiQueryUtc = DateTime.MinValue;
         _wake.Set();
     }
 

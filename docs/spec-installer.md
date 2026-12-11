@@ -52,9 +52,16 @@ Windows 10 version 1903 or later is still implicitly required (WinRT `GlobalSyst
 | `README.md` | `C:\Program Files\MatricePad\` — end-user doc, see §4.1 |
 | `MatricePadApp.FirmwareUpdater.exe` + its own runtime dependencies (separate self-contained publish output) | `C:\Program Files\MatricePad\FirmwareUpdater\` — kept in its own subfolder rather than alongside `MatricePadApp.exe`'s files, since both are independently-published .NET apps and shouldn't have their dependency DLLs mixed |
 | Start Menu shortcut ("Matrice Pad Tempo Firmware Updater") | `$SMPROGRAMS\Matrice Pad Tempo Companion\` — launches the Firmware Updater above; see `docs/spec-firmwareUpdater.md` §8 |
+| Start Menu shortcuts ("Stop Matrice Pad Tempo Companion" / "Start Matrice Pad Tempo Companion") | `$SMPROGRAMS\Matrice Pad Tempo Companion\` — run `MatricePadApp.exe --stop` / `--start`; the user-facing off switch (see below) |
 | Uninstall entry | Windows Add or Remove Programs |
 
-No desktop shortcut. `MatricePadApp.exe` itself still has no Start Menu entry of its own — it runs silently in the background, started by its scheduled task (§6) at logon. The one Start Menu entry that does exist launches the Firmware Updater, a separate manually-invoked tool (`docs/spec-firmwareUpdater.md`), not the companion service.
+No desktop shortcut. The companion itself has no Start Menu entry that *launches* it normally — it runs silently in the background, started by its scheduled task (§6) at logon.
+
+**Stop / Start shortcuts (added 2026-12-11).** Because the task relaunches the companion every 5 minutes (§6), "End task" in Task Manager no longer stops it, and a standard user can't disable the admin-registered task. The off switch is therefore a per-user marker file, `%APPDATA%\MatricePad\stopped`:
+- **Stop** (`--stop`) writes the marker, signals the running instance to shut down cleanly (named event `Local\MatricePadApp.Companion.Stop`, killed after 15s if it doesn't), and shows a confirmation.
+- **Start** (`--start`) deletes the marker and launches the companion.
+
+While the marker exists, every launch exits immediately. That covers logon, the 5-minute repeat and the Firmware Updater's restart. Add `--quiet` to either command to skip the dialog. Installing or upgrading deletes the marker, because installing means the user wants it running. Implementation: `MatricePadApp/Lifecycle/CompanionControl.cs`.
 
 `appsettings.json` is fully installer-managed: it's overwritten on every install/upgrade, same as any other file, so new default keys added to it always reach existing installs. User-local overrides (e.g. a manually set `ComPort`) instead go in `appsettings.local.json`, layered on top of `appsettings.json` by `MatricePadApp/Program.cs` and never written to directly by the installer.
 
