@@ -19,6 +19,15 @@ public class MatricePadOptions
     public string[] NoisyWindowTitles { get; set; } = [];
     public string[] VoiceCallProcessNames { get; set; } = [];
     public AudioCaptureOptions AudioCapture { get; set; } = new();
+    public DiagnosticsOptions Diagnostics { get; set; } = new();
+}
+
+public class DiagnosticsOptions
+{
+    public int SampleIntervalSeconds { get; set; } = 60;
+    public int HealthLogEverySamples { get; set; } = 15;
+    public double HighCpuPercentOfCore { get; set; } = 50;
+    public int HighCpuSamplesBeforeRestart { get; set; } = 5;
 }
 
 public class AudioCaptureOptions

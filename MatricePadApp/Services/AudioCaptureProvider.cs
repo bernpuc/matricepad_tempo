@@ -1,3 +1,4 @@
+using MatricePadApp.Diagnostics;
 using MatricePadApp.Services.Interfaces;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,6 +25,7 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
     private bool _started;
     private bool _needsRestart;
     private bool _startFailureLogged;
+    private volatile bool _captureThreadRegistered;
     private int _captureGeneration;
     private DateTime _nextRestartUtc = DateTime.MinValue;
 
@@ -77,6 +79,7 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
         // triggers another restart on a later tick.
         _captureGeneration = _deviceWatcher.Generation;
         Volatile.Write(ref _needsRestart, false);
+        _captureThreadRegistered = false;
         try
         {
             var capture = new WasapiLoopbackCapture();
@@ -141,6 +144,12 @@ public class AudioCaptureProvider : IAudioCaptureProvider, IDisposable
             if (sender is not WasapiCapture capture)
             {
                 return;
+            }
+
+            if (!_captureThreadRegistered)
+            {
+                ThreadTracker.RegisterCurrent("AudioCapture+FFT");
+                _captureThreadRegistered = true;
             }
 
             var format = capture.WaveFormat;

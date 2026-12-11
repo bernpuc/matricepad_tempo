@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Ports;
 using MatricePad.SerialCore;
+using MatricePadApp.Diagnostics;
 using MatricePadApp.Services.Interfaces;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -111,6 +112,7 @@ public class SerialManager : ISerialManager, IDisposable
 
     private void ConnectionLoop()
     {
+        ThreadTracker.RegisterCurrent("SerialConnection");
         var token = _shutdown.Token;
         while (!token.IsCancellationRequested)
         {
@@ -270,6 +272,7 @@ public class SerialManager : ISerialManager, IDisposable
         var token = _readCts.Token;
         var thread = new Thread(() =>
         {
+            ThreadTracker.RegisterCurrent("SerialRead");
             while (!token.IsCancellationRequested && port.IsOpen)
             {
                 try

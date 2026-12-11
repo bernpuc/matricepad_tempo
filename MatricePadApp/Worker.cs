@@ -1,3 +1,4 @@
+using MatricePadApp.Diagnostics;
 using MatricePadApp.Models;
 using MatricePadApp.Services;
 using MatricePadApp.Services.Interfaces;
@@ -49,6 +50,11 @@ public class Worker(
         {
             try
             {
+                // PeriodicTimer continuations can land on any thread-pool
+                // thread; re-register each tick so CPU attribution follows it. A pool
+                // thread keeps this label after it moves on to other work, hence
+                // "(pool thread)" -- treat its CPU as main loop *or* other pool work.
+                ThreadTracker.RegisterCurrent("MainLoop (pool thread)");
                 Tick();
             }
             catch (Exception ex)
@@ -106,6 +112,7 @@ public class Worker(
         var checkInterval = TimeSpan.FromSeconds(10);
         var thread = new Thread(() =>
         {
+            ThreadTracker.RegisterCurrent("HangWatchdog");
             var lastCheckUtc = DateTime.UtcNow;
             while (!stoppingToken.WaitHandle.WaitOne(checkInterval))
             {

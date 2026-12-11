@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MatricePadApp;
+using MatricePadApp.Diagnostics;
 using MatricePadApp.Logging;
 using MatricePadApp.Services;
 using MatricePadApp.Services.Interfaces;
@@ -73,6 +74,7 @@ builder.Services.AddSingleton<IMediaInfoProvider>(sp => sp.GetRequiredService<Me
 builder.Services.AddSingleton<AudioCaptureProvider>();
 builder.Services.AddSingleton<IAudioCaptureProvider>(sp => sp.GetRequiredService<AudioCaptureProvider>());
 builder.Services.AddHostedService<Worker>();
+builder.Services.AddHostedService<DiagnosticsMonitor>();
 
 var host = builder.Build();
 host.Run();

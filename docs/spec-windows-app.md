@@ -102,6 +102,12 @@ MatricePadApp/
       "Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment",
       "Zoom", "Teams", "ms-teams", "lync", "Skype", "slack"
     ],
+    "Diagnostics": {
+      "SampleIntervalSeconds": 60,
+      "HealthLogEverySamples": 15,
+      "HighCpuPercentOfCore": 50,
+      "HighCpuSamplesBeforeRestart": 5
+    },
     "AudioCapture": {
       "SampleRate": 44100,
       "ChunkSize": 1024,
@@ -119,6 +125,8 @@ MatricePadApp/
 `ComPort: null` enables auto-detection. All intervals are in milliseconds. `MainLoopIntervalMs` dropped from 200ms to 50ms (~20fps) to keep the bar graph smooth; `VolumeAudioPollIntervalMs` was split out and shortened to `SystemVolumePollIntervalMs` (150ms) now that the volume overlay needs to reflect a just-made adjustment within its 1-second display window -- app-volume polling is gone entirely along with app-volume mode.
 
 `VoiceCallProcessNames` lists process names (matched case-insensitively against the active WASAPI render session, same as `BrowserProcessNames`) whose window title is skipped in favor of a fixed `"<ProcessName> - Voice Call"` label -- these apps' windows either don't exist (Discord runs tray-only during a call) or never carry song/artist info regardless, so falling through to the normal window-title parse would just show "No media playing" or a meaningless title (§8, `MediaInfoProvider.ComputeAudioPlayingWindowTitle`). Purely additive config -- adding another call app here needs no code change.
+
+`Diagnostics` configures `DiagnosticsMonitor` (§12): sample interval, how many samples between `Health:` log lines, the per-sample high-CPU threshold (percent of one core), and how many consecutive high samples trigger a restart. Handy for testing: pass e.g. `--MatricePad:Diagnostics:SampleIntervalSeconds=5` on the command line.
 
 `appsettings.json` is installer-managed and overwritten on every install/upgrade (`docs/spec-installer.md` §4/§8), so it must never be hand-edited on an installed machine -- edits get silently discarded on the next update. A machine-local override (e.g. a manually set `ComPort`) goes in `appsettings.local.json` instead: an optional file, not shipped by the installer and not present by default, loaded via `builder.Configuration.AddJsonFile("appsettings.local.json", optional: true)` in `Program.cs` immediately after the default `appsettings.json`/`appsettings.{Environment}.json` layers, so only the keys it actually contains override the shipped defaults.
 
@@ -231,18 +239,20 @@ Maintains two internal fields updated by background work:
 
 Returns `null` when no source yields a title (display cleared).
 
-**WinRT polling loop** (runs on a dedicated `Task` with its own `SynchronizationContext`):
+**WinRT polling loop** (runs on a dedicated `WinRtPoll` thread):
 
-1. Call `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()`
+1. Get the session manager: `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()` **once**, reused across polls; re-requested only after a failed poll
 2. Iterate all sessions; select the first with `PlaybackStatus.Playing`
 3. If none found, fall back to `GetCurrentSession()`
-4. Call `TryGetMediaPropertiesAsync()` on the chosen session
+4. Call `TryGetMediaPropertiesAsync()` on the chosen session (`RequestAsync` and this are each time-boxed to 5s)
 5. Read `PlaybackStatus` from `GetPlaybackInfo()`
 6. Read `GetTimelineProperties()` for `Position`/`EndTime`/`LastUpdatedTime`
 7. Store result (including `PositionSec`/`DurationSec`, see below) in `_winRtInfo` under lock
 8. If `Status == Playing`, also update `_lastPlaying` under lock
 9. If result is `null` for `PausedSessionClearCountdown` consecutive polls, clear both `_winRtInfo` and `_lastPlaying` under lock
-10. Sleep `WinRtPollIntervalMs`; catch and log all exceptions, continue loop
+10. Sleep `WinRtPollIntervalMs`; on failure, back off exponentially (doubling per consecutive failure, capped at 60s), log one Warning when a failure streak starts and one Information line when it recovers (individual failures at Debug)
+
+**Why (incident 2026-12-11):** the loop used to call `RequestAsync()` on every 3s poll with no timeout -- about 28,800 cross-process manager activations a day, never reused. After ~2 days of uptime (twice: Dec 9 and Dec 11) `RequestAsync()` began hanging ~11s and failing with `RPC_E_CALL_CANCELED` (0x80010002) for hours, during which the companion used ~1.3 cores of CPU (Chrome, the session owner, was also busy) and, on Dec 9, the main loop hung long enough to trip the hang watchdog. Which thread burned the CPU wasn't recorded at the time; `DiagnosticsMonitor` (§12) now records it. The window-title check (every 1s) likewise now reuses one `MMDeviceEnumerator`/device instead of creating both every second.
 
 **Elapsed-time smoothing:** Browsers (Chrome, etc.) generally only call the Media Session position-reporting API on discrete events (seek/pause/play), not continuously -- so `Position` from step 6 is a snapshot as of `LastUpdatedTime`, not a live value, and polling it raw every `WinRtPollIntervalMs` produces a stair-step that jumps once per poll. Two layers of smoothing correct this, matching the Python prototype:
 - When building `MediaInfo` in the polling loop (step 7), if `Status == Playing`, extrapolate: `PositionSec = (int)(Position + (UtcNow - LastUpdatedTime)).TotalSeconds`.
@@ -351,6 +361,7 @@ There is nothing analogous to the old `APPVOL:+/-` handling -- the Panel sends n
 - **Self-healing:** the task's logon trigger repeats every 5 minutes (ignore-new), so if the process dies it is back within 5 minutes (see `docs/spec-installer.md` §6). A per-session named mutex (`Local\MatricePadApp.Companion`) makes any second copy exit immediately. A hang watchdog thread in `Worker` calls `Environment.FailFast` if the main loop hasn't completed a tick in 60s (ignoring time the machine spent asleep), handing recovery to that repeat trigger.
 - **Serial link:** `SerialManager` connects on its own background thread. While the board is absent, `Send()` drops packets and returns immediately -- it never blocks the main loop. Discovery polls `SerialPort.GetPortNames()` once a second and only runs the WMI VID:PID query when that list changes (or every 30s), so a replugged board reconnects within ~1s plus the board's 2s boot delay, and the first packet goes out on the very next tick (`ConnectionGeneration`). Writes have a 1s timeout (`ArduinoSerial.Open`), so a wedged board can't hang the app. The port is left alone while `MatricePadApp.FirmwareUpdater` is running.
 - **Audio devices:** `AudioDeviceWatcher` subscribes to Core Audio endpoint notifications; `AudioStateProvider` and `AudioCaptureProvider` re-acquire the default output device / restart loopback capture when it changes, is removed, or errors (e.g. `AUDCLNT_E_DEVICE_INVALIDATED`). No audio device at startup is no longer fatal.
+- **Self-diagnostics (`Diagnostics/DiagnosticsMonitor.cs`):** samples the process once a minute. Every 15 samples it logs an Information `Health:` line (CPU % of one core, uptime, handles, threads, private memory, GC heap and counts, media-poll ok/failed/streak/manager-requests/last-success). Any sample above 50% of one core logs a Warning with the top 5 threads by CPU, named via `ThreadTracker` (our threads register their OS thread IDs: `MainLoop (pool thread)`, `WinRtPoll`, `AudioCapture+FFT`, `SerialConnection`, `SerialRead`, `HangWatchdog`; anything else shows as runtime/COM/thread-pool). Five such samples in a row logs Critical and `FailFast`s, recovered by the task's 5-minute repeat like the hang watchdog. Normal load is ~2% of one core. All thresholds are configurable under `MatricePad:Diagnostics`.
 - On process exit (logoff, `Ctrl+C` if run interactively, or Task Scheduler stop): signal the WinRT polling loop and audio capture loop to exit, dispose serial port and loopback capture cleanly via `IHostApplicationLifetime`/`CancellationToken`.
 
 ---
@@ -364,7 +375,10 @@ There is nothing analogous to the old `APPVOL:+/-` handling -- the Panel sends n
 | Packet sent (content change) | Debug |
 | Keepalive sent | Debug |
 | WinRT metadata retrieved | Debug |
-| WinRT session errors | Warning |
+| WinRT session errors | Warning when a failure streak starts, Information on recovery, Debug per individual failure |
+| Health snapshot (every 15 min) | Information |
+| High CPU sample (with top threads) | Warning |
+| Sustained high CPU, exiting for restart | Critical |
 | Audio capture device open/close | Information |
 | Audio capture errors (e.g. device disconnected) | Warning |
 | Unhandled exceptions in loops | Error |
